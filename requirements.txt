@@ -4,3 +4,7 @@ qdrant-client>=1.9.0
 fastembed>=0.3.0
 pypdf>=4.0.0
 python-dotenv>=1.0.0
+gunicorn
+whitenoise
+dj-database-url
+psycopg[binary]

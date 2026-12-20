@@ -57,3 +57,7 @@ def delete_document(request, doc_id):
     services.delete_vectors(doc.id)
     doc.delete()
     return JsonResponse({"deleted": doc_id})
+
+
+def health(request):
+    return JsonResponse({"status": "ok"})    
