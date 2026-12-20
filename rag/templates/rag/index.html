@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RAG Chat · Django + Groq + Qdrant</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --text:#e8eaf0; --mute:#8b93a7; --accent:#6c8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); }
+  .wrap { max-width:1000px; margin:0 auto; padding:24px; display:grid; grid-template-columns:280px 1fr; gap:20px; }
+  @media (max-width:760px){ .wrap{ grid-template-columns:1fr; } }
+  h1 { grid-column:1/-1; margin:0; font-size:1.4rem; }
+  h1 small { color:var(--mute); font-weight:400; font-size:.85rem; display:block; margin-top:4px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { margin:0 0 12px; font-size:.95rem; color:var(--mute); text-transform:uppercase; letter-spacing:.05em; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:8px; padding:9px 14px; cursor:pointer; font-size:.9rem; }
+  button:disabled { opacity:.5; cursor:wait; }
+  input[type=text] { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:10px; font-size:.95rem; }
+  input[type=file] { width:100%; margin-bottom:10px; color:var(--mute); }
+  ul { list-style:none; padding:0; margin:14px 0 0; }
+  li { display:flex; justify-content:space-between; gap:8px; padding:8px 0; border-top:1px solid var(--line); font-size:.88rem; }
+  li span small { color:var(--mute); display:block; }
+  li button { background:transparent; color:var(--mute); padding:0 6px; }
+  #chat { height:430px; overflow-y:auto; display:flex; flex-direction:column; gap:12px; margin-bottom:12px; }
+  .msg { padding:10px 12px; border-radius:10px; max-width:90%; white-space:pre-wrap; line-height:1.5; font-size:.93rem; }
+  .user { background:var(--accent); align-self:flex-end; }
+  .bot { background:var(--bg); border:1px solid var(--line); align-self:flex-start; }
+  details { margin-top:8px; color:var(--mute); font-size:.8rem; }
+  details p { margin:6px 0; padding-left:8px; border-left:2px solid var(--line); }
+  .row { display:flex; gap:8px; }
+  #status { color:var(--mute); font-size:.82rem; margin-top:8px; min-height:1em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RAG Chat <small>Django · Qdrant vector search · Groq LLM</small></h1>
+
+  <div class="card">
+    <h2>Knowledge base</h2>
+    <input type="file" id="file" accept=".pdf,.txt,.md">
+    <button id="uploadBtn">Upload &amp; index</button>
+    <div id="status"></div>
+    <ul id="docs">
+      {% for d in documents %}
+      <li data-id="{{ d.id }}"><span>{{ d.title }}<small>{{ d.chunk_count }} chunks</small></span><button onclick="removeDoc({{ d.id }})" title="Delete">✕</button></li>
+      {% endfor %}
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Ask your documents</h2>
+    <div id="chat"></div>
+    <div class="row">
+      <input type="text" id="q" placeholder="Ask a question about your documents…">
+      <button id="askBtn">Ask</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const csrf = "{{ csrf_token }}";
+const $ = (id) => document.getElementById(id);
+const esc = (s) => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+function addMsg(html, cls) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls; d.innerHTML = html;
+  $("chat").appendChild(d); $("chat").scrollTop = 1e9;
+  return d;
+}
+
+$("uploadBtn").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  const fd = new FormData(); fd.append("file", f);
+  $("uploadBtn").disabled = true; $("status").textContent = "Indexing…";
+  const res = await fetch("/api/upload/", { method: "POST", headers: {"X-CSRFToken": csrf}, body: fd });
+  const data = await res.json();
+  $("uploadBtn").disabled = false;
+  if (!res.ok) { $("status").textContent = data.error; return; }
+  $("status").textContent = "Indexed " + data.chunks + " chunks.";
+  const li = document.createElement("li"); li.dataset.id = data.id;
+  li.innerHTML = `<span>${esc(data.title)}<small>${data.chunks} chunks</small></span><button onclick="removeDoc(${data.id})">✕</button>`;
+  $("docs").prepend(li); $("file").value = "";
+};
+
+async function removeDoc(id) {
+  await fetch(`/api/documents/${id}/`, { method: "DELETE", headers: {"X-CSRFToken": csrf} });
+  document.querySelector(`li[data-id="${id}"]`).remove();
+}
+
+async function ask() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  $("q").value = ""; addMsg(esc(q), "user");
+  const pending = addMsg("Thinking…", "bot"); $("askBtn").disabled = true;
+  const res = await fetch("/api/ask/", {
+    method: "POST", headers: {"Content-Type": "application/json", "X-CSRFToken": csrf},
+    body: JSON.stringify({ question: q })
+  });
+  const data = await res.json();
+  $("askBtn").disabled = false;
+  if (!res.ok) { pending.textContent = "Error: " + data.error; return; }
+  const src = (data.sources || []).map((s, i) =>
+    `<p><b>[${i+1}] ${esc(s.title)}</b> (score ${s.score})<br>${esc(s.text.slice(0, 220))}…</p>`).join("");
+  pending.innerHTML = esc(data.answer) + (src ? `<details><summary>Sources</summary>${src}</details>` : "");
+  $("chat").scrollTop = 1e9;
+}
+$("askBtn").onclick = ask;
+$("q").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
+</script>
+</body>
+</html>
